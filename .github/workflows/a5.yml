@@ -1,0 +1,40 @@
+name: a5
+on:
+  workflow_dispatch:
+    inputs:
+      tag: {description: "release tag holding entry.bundle.enc", default: "entry-d51954f"}
+      kit_ref: {description: "google-research/ple commit", default: "5cf736f"}
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with: {path: ci}
+      - name: entry (decrypt the release asset)
+        env: {GH_TOKEN: "${{ github.token }}", ENTRY_KEY: "${{ secrets.ENTRY_KEY }}"}
+        run: |
+          gh release download "${{ inputs.tag }}" -R "${{ github.repository }}" -p entry.bundle.enc
+          printf %s "$ENTRY_KEY" > k && openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in entry.bundle.enc -out entry.bundle -pass file:k && rm k entry.bundle.enc
+          sha256sum entry.bundle | cut -c1-16
+          git clone -q -b main entry.bundle entry && rm entry.bundle
+      - name: kit (stock, unpatched)
+        run: |
+          git clone -q https://github.com/google-research/ple kit
+          git -C kit checkout -q "${{ inputs.kit_ref }}"
+          git -C kit log --oneline -1
+      - uses: astral-sh/setup-uv@v5
+      - name: host facts
+        run: |
+          nproc; free -g; df -h / ; docker version --format '{{.Server.Version}}'; docker images | wc -l
+          echo "entry head $(git -C entry rev-parse HEAD) files $(git -C entry ls-files | wc -l)"
+      - name: kit check --rebuild (stub model probe, no smoke)
+        run: |
+          python3 ci/stub_model.py 4000 > stub.log 2>&1 &
+          sleep 1
+          printf 'MODEL_PROXY_URL=http://localhost:4000\nMODEL_PROXY_KEY=stub-probe-only\n' > ci.env
+          cd kit && uv sync -q && (time uv run python -m kit check --no-smoke --rebuild --work /tmp/w --env-file ../ci.env ../entry) 2>&1 | tee ../kit_check.log
+          echo "exit=${PIPESTATUS[0]}" | tee -a ../kit_check.log
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: {name: a5, path: "kit_check.log\nstub.log"}
